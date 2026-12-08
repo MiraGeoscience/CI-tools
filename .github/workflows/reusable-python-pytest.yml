@@ -38,10 +38,6 @@ on:
         description: 'Extra dependencies for pip to install (e.g. ["torch", "cuda"])'
         required: false
         type: string
-      conda-channels:
-        description: 'List of conda channels to pull from (e.g. ["conda-forge", "pytorch"])'
-        required: false
-        type: string
       virtual-repo-names:
         description: >
           List of repository names to resolve on for pip or Conda
