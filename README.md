@@ -68,7 +68,8 @@ used directly.
 ## Jira test labels
 
 `reusable-jira-pr_actions.yml` labels the Jira issue `has-tests` or `no-tests`, depending on
-whether the PR changes test files. Pass the optional `JIRA_API_TOKEN_WRITE` secret to enable it,
+whether the PR adds a test (a new `def test…`, `function test…` or GoogleTest `TEST…` in a test
+path). `has-tests` is never removed, as an issue can have several PRs. Pass the optional `JIRA_API_TOKEN_WRITE` secret to enable it,
 and `JIRA_USER_EMAIL_WRITE` if that token belongs to another account than `JIRA_USER_EMAIL`.
 
 ```yaml
