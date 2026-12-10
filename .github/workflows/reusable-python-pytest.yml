@@ -38,16 +38,17 @@ on:
         description: 'Extra dependencies for pip to install (e.g. ["torch", "cuda"])'
         required: false
         type: string
-      conda-channels:
-        description: 'List of conda channels to pull from (e.g. ["conda-forge", "pytorch"])'
-        required: false
-        type: string
       virtual-repo-names:
         description: >
           List of repository names to resolve on for pip or Conda
           (e.g. ["public-pypi-dev"], or ["public-conda-dev"])
         required: false
         type: string
+      conda-override-cuda:
+        description: Optional CUDA virtual package version reported to Conda-compatible solvers (for example "13.4")
+        required: false
+        type: string
+        default: ""
       pixi-version:
         description: Version of Pixi to use
         required: false
@@ -131,6 +132,18 @@ jobs:
           lfs: ${{ inputs.lfs }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Set CUDA virtual package override for Conda
+        if: ${{ (inputs.package-manager == 'pixi' || inputs.package-manager == 'conda') && inputs.conda-override-cuda != '' }}
+        shell: bash
+        env:
+          CUDA_OVERRIDE: ${{ inputs.conda-override-cuda }}
+        run: |
+          if [[ ! "$CUDA_OVERRIDE" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::conda-override-cuda must be a CUDA version like 13.4."
+            exit 1
+          fi
+          printf 'CONDA_OVERRIDE_CUDA=%s\n' "$CUDA_OVERRIDE" >> "$GITHUB_ENV"
 
       - name: Set up Python version
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
