@@ -1,0 +1,51 @@
+name: Detect test changes
+description: Detects tests added by the PR (more test-definition-pattern or test-assertion-pattern lines added than removed in test-file-pattern files).
+inputs:
+  github-token:
+    description: Token to list the PR files
+    required: false
+    default: ${{ github.token }}
+  pr-number:
+    description: Pull request number
+    required: false
+    default: ${{ github.event.pull_request.number }}
+  test-file-pattern:
+    description: Case-insensitive regex for test file paths
+    required: false
+    default: '(^|/)(test|[^/]*tests)/|(^|/)test_[^/]*\.py$|_test\.py$'
+  test-definition-pattern:
+    description: Regex matched at the start of a line that defines a test (Python, PHPUnit, GoogleTest, C# by default)
+    required: false
+    default: '^\s*(?:(?:async\s+)?def\s+test\w*|(?:public\s+)?function\s+test\w*|(?:TYPED_)?TEST(?:_[FP])?\s*\(\s*\w+\s*,\s*\w+|\[(?:Test|TestMethod|DataTestMethod|Fact|Theory)\b)'
+  test-assertion-pattern:
+    description: Regex matched at the start of a line that holds an assertion (Python, PHPUnit, GoogleTest, C# by default)
+    required: false
+    default: '^(?!\s*(?:#|//|/?\*)).*?(?:(?<![\w.])(?:assert\b|(?:ASSERT|EXPECT)_\w+\s*\(|\w*Assert\.\w+)|(?:->|::|\.)assert\w*\s*\()'
+  non-testable-file-pattern:
+    description: Case-insensitive regex for paths that need no tests (CI, config, docs, lock files)
+    required: false
+    default: '^\.[^/]+(/|$)|^docs?/|^LICENSE|(^|/)((pixi|pyproject)\.toml|environment\.ya?ml)$|\.(md|rst|lock)$|-lock\.(json|ya?ml)$'
+outputs:
+  has-tests:
+    description: "'true' if the PR adds a test or an assertion"
+    value: ${{ steps.detect.outputs.has-tests }}
+  new-tests:
+    description: "Newline-separated 'file: line' of the added tests and assertions"
+    value: ${{ steps.detect.outputs.new-tests }}
+  testable:
+    description: "'false' if every changed file matches non-testable-file-pattern"
+    value: ${{ steps.detect.outputs.testable }}
+runs:
+  using: composite
+  steps:
+    - name: Detect test changes
+      id: detect
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        TEST_FILE_PATTERN: ${{ inputs.test-file-pattern }}
+        TEST_DEFINITION_PATTERN: ${{ inputs.test-definition-pattern }}
+        TEST_ASSERTION_PATTERN: ${{ inputs.test-assertion-pattern }}
+        NON_TESTABLE_FILE_PATTERN: ${{ inputs.non-testable-file-pattern }}
+      run: python3 "$GITHUB_ACTION_PATH/detect_test_changes.py"
