@@ -14,12 +14,12 @@ on:
       test_file_pattern:
         type: string
         required: false
-        default: '(^|/)tests?/|(^|/)test_[^/]*\.py$|_test\.py$'
+        default: '(^|/)(test|[^/]*tests)/|(^|/)test_[^/]*\.py$|_test\.py$'
         description: Case-insensitive regex for test file paths (has-tests/no-tests Jira label)
       non_testable_file_pattern:
         type: string
         required: false
-        default: '^\.[^/]+(/|$)|^docs?/|\.(md|rst|lock)$|-lock\.(json|ya?ml)$|^LICENSE'
+        default: '^\.[^/]+(/|$)|^docs?/|^LICENSE|(^|/)((pixi|pyproject)\.toml|environment\.ya?ml)$|\.(md|rst|lock)$|-lock\.(json|ya?ml)$'
         description: Case-insensitive regex for paths that need no tests; Jira label untouched if only these change
     secrets:
       JIRA_BASE_URL:
@@ -330,11 +330,6 @@ jobs:
 
         labels=$(echo "$body" | jq -c '.fields.labels // []')
         echo "current labels: $labels"
-        # An issue can have several PRs: keep has-tests once one of them added tests
-        if [ "$want" == "no-tests" ] && jq -e 'index("has-tests") != null' <<< "$labels" > /dev/null; then
-          echo "::notice::Jira $ISSUE_KEY keeps has-tests (set by another PR)"
-          exit 0
-        fi
         if jq -e --arg want "$want" --arg other "$other" \
              'index($want) != null and index($other) == null' <<< "$labels" > /dev/null; then
           echo "::notice::Jira $ISSUE_KEY already labelled $want"

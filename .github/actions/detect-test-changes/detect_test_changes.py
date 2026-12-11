@@ -1,10 +1,11 @@
 """Detect new tests in a pull request.
 
-A test is new if a line added to a file matching TEST_FILE_PATTERN (case-insensitive) starts with a
-TEST_DEFINITION_PATTERN match (e.g. 'def test_x') that no removed line of the PR has, whitespace
-ignored, so reformatted or moved tests don't count.
-Outputs 'has-tests' (true/false), 'new-tests' (newline-separated 'file: definition') and 'testable'
-(false if every changed file matches NON_TESTABLE_FILE_PATTERN, e.g. CI or docs only).
+In files matching TEST_FILE_PATTERN (case-insensitive), the PR has tests if it adds more lines than
+it removes with the same TEST_DEFINITION_PATTERN match (e.g. 'def test_x', '[Test'), whitespace
+ignored, or more TEST_ASSERTION_PATTERN lines (any assertion) than it removes. Reformatted, moved or
+edited tests and assertions don't count.
+Outputs 'has-tests' (true/false), 'new-tests' (newline-separated 'file: line') and 'testable'
+(false if every changed file matches NON_TESTABLE_FILE_PATTERN, e.g. CI, config or docs only).
 """
 from __future__ import annotations
 
@@ -14,17 +15,28 @@ import os
 import re
 import sys
 import uuid
+from collections import Counter
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-DEFAULT_PATTERN = r"(^|/)tests?/|(^|/)test_[^/]*\.py$|_test\.py$"
-# Python/Sikuli 'def test…', PHPUnit 'function test…', GoogleTest 'TEST…(Suite, Name'
+DEFAULT_PATTERN = r"(^|/)(test|[^/]*tests)/|(^|/)test_[^/]*\.py$|_test\.py$"
+# Python/Sikuli 'def test…', PHPUnit 'function test…', GoogleTest 'TEST…(Suite, Name',
+# NUnit/MSTest/xUnit '[Test', '[TestMethod', '[DataTestMethod', '[Fact', '[Theory'
 DEFAULT_DEFINITION_PATTERN = (
     r"^\s*(?:(?:async\s+)?def\s+test\w*|(?:public\s+)?function\s+test\w*"
-    r"|(?:TYPED_)?TEST(?:_[FP])?\s*\(\s*\w+\s*,\s*\w+)"
+    r"|(?:TYPED_)?TEST(?:_[FP])?\s*\(\s*\w+\s*,\s*\w+|\[(?:Test|TestMethod|DataTestMethod|Fact|Theory)\b)"
 )
-# Root dot files and folders (.github/, .pre-commit-config.yaml, .gitignore...), docs, Markdown, lock files, LICENSE
-DEFAULT_NON_TESTABLE_PATTERN = r"^\.[^/]+(/|$)|^docs?/|\.(md|rst|lock)$|-lock\.(json|ya?ml)$|^LICENSE"
+# Non-comment line with 'assert', '->assert…(', '.assert…(', 'ASSERT_…(', 'EXPECT_…(' or '…Assert.…'
+DEFAULT_ASSERTION_PATTERN = (
+    r"^(?!\s*(?:#|//|/?\*)).*?"
+    r"(?:(?<![\w.])(?:assert\b|(?:ASSERT|EXPECT)_\w+\s*\(|\w*Assert\.\w+)|(?:->|::|\.)assert\w*\s*\()"
+)
+# Root dot files and folders (.github/, .pre-commit-config.yaml...), docs, LICENSE, Pixi/pyproject/conda
+# config, Markdown, lock files
+DEFAULT_NON_TESTABLE_PATTERN = (
+    r"^\.[^/]+(/|$)|^docs?/|^LICENSE|(^|/)((pixi|pyproject)\.toml|environment\.ya?ml)$"
+    r"|\.(md|rst|lock)$|-lock\.(json|ya?ml)$"
+)
 PER_PAGE = 100
 
 
@@ -49,10 +61,12 @@ def fetch_files(api_url: str, repository: str, pr_number: str, token: str) -> li
         page += 1
 
 
-def new_tests(files: list[dict], pattern: re.Pattern[str], definition: re.Pattern[str]) -> list[str]:
-    """'file: definition' for each test definition added, and not removed, in the PR."""
-    added: dict[str, str] = {}
-    removed: set[str] = set()
+def new_tests(
+    files: list[dict], pattern: re.Pattern[str], definition: re.Pattern[str], assertion: re.Pattern[str]
+) -> list[str]:
+    """'file: line' for each test definition or assertion added more often than removed in the PR."""
+    added: list[tuple[str, str]] = []
+    net: Counter[str] = Counter()
     for file in files:
         if not pattern.search(file["filename"]):
             continue
@@ -61,15 +75,24 @@ def new_tests(files: list[dict], pattern: re.Pattern[str], definition: re.Patter
                 print(f"::warning::No patch for {file['filename']} (binary or too large), not checked")
             continue
         for line in file["patch"].splitlines():
-            sign, match = line[:1], definition.match(line[1:])
-            if sign not in ("+", "-") or not match:
+            sign, text = line[:1], line[1:]
+            if sign not in ("+", "-"):
                 continue
-            key = "".join(match.group(0).split())
-            if sign == "+":
-                added.setdefault(key, f"{file['filename']}: {match.group(0).strip()}")
+            if match := definition.match(text):
+                key = "".join(match.group(0).split())
+            elif assertion.match(text):
+                key = "assert"  # one key, so edited or swapped assertions net zero
             else:
-                removed.add(key)
-    return [name for key, name in added.items() if key not in removed]
+                continue
+            net[key] += 1 if sign == "+" else -1
+            if sign == "+":
+                added.append((key, f"{file['filename']}: {line[1:].strip()}"))
+    found = []
+    for key, name in added:
+        if net[key] > 0:
+            net[key] -= 1
+            found.append(name)
+    return found
 
 
 def is_testable(files: list[dict], non_testable: re.Pattern[str]) -> bool:
@@ -108,6 +131,7 @@ def main() -> int:
     env = os.environ
     pattern = re.compile(env.get("TEST_FILE_PATTERN") or DEFAULT_PATTERN, re.IGNORECASE)
     definition = re.compile(env.get("TEST_DEFINITION_PATTERN") or DEFAULT_DEFINITION_PATTERN)
+    assertion = re.compile(env.get("TEST_ASSERTION_PATTERN") or DEFAULT_ASSERTION_PATTERN)
     non_testable = re.compile(env.get("NON_TESTABLE_FILE_PATTERN") or DEFAULT_NON_TESTABLE_PATTERN, re.IGNORECASE)
     if args.files_json:
         files = json.loads(args.files_json.read_text(encoding="utf-8"))
@@ -119,7 +143,7 @@ def main() -> int:
             env["GITHUB_TOKEN"],
         )
 
-    found = new_tests(files, pattern, definition)
+    found = new_tests(files, pattern, definition, assertion)
     testable = is_testable(files, non_testable)
     print(f"{len(files)} changed file(s) in the pull request")
     if not testable:
