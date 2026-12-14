@@ -11,6 +11,16 @@ on:
         required: false
         default: 7
         description: Number of days (whole, 0 disables) a Jira issue resolved while the PR was open still passes the status check
+      test_file_pattern:
+        type: string
+        required: false
+        default: ""
+        description: Case-insensitive regex for test file paths (default in detect_test_changes.py)
+      non_testable_file_pattern:
+        type: string
+        required: false
+        default: ""
+        description: Case-insensitive regex for paths that need no tests (default in detect_test_changes.py)
     secrets:
       JIRA_BASE_URL:
         required: true
@@ -21,6 +31,12 @@ on:
       JIRA_API_TOKEN:
         required: true
         description: The API token for your JIRA account
+      JIRA_API_TOKEN_WRITE:
+        required: false
+        description: Token with "Edit Issues", to set the has-tests/no-tests label (skipped if unset)
+      JIRA_USER_EMAIL_WRITE:
+        required: false
+        description: Account email of JIRA_API_TOKEN_WRITE (label skipped if unset)
 
 env:
   JIRA_PATTERN: "([A-Z]+)[-# ]*([0-9]+)"
@@ -41,6 +57,7 @@ jobs:
       issue_key_from_title: ${{ steps.issue_key_from_title.outputs.issue_key }}
       issue_key: ${{ steps.issue_key.outputs.issue_key }}
       is_exempt_bot_pr: ${{ steps.bot_exemption.outputs.is_exempt }}
+      has_write_token: ${{ steps.write_token.outputs.available }}
 
     steps:
     - name: Find JIRA issue key from branch
@@ -102,6 +119,20 @@ jobs:
           echo "is_exempt=true" >> "$GITHUB_OUTPUT"
         else
           echo "is_exempt=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Secrets can't be used in a job 'if', so label_jira_tests reads this output
+    - name: Check Jira write token
+      id: write_token
+      env:
+        JIRA_API_TOKEN_WRITE: ${{ secrets.JIRA_API_TOKEN_WRITE }}
+        JIRA_USER_EMAIL_WRITE: ${{ secrets.JIRA_USER_EMAIL_WRITE }}
+      run: |
+        if [ -z "$JIRA_API_TOKEN_WRITE" ] || [ -z "$JIRA_USER_EMAIL_WRITE" ]; then
+          echo "::notice::JIRA_API_TOKEN_WRITE or JIRA_USER_EMAIL_WRITE not provided, skipping the Jira test label job"
+          echo "available=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "available=true" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Fail if no Jira key and not expected bot PR
@@ -240,6 +271,68 @@ jobs:
             echo -e $error
             exit 1
         fi
+
+  label_jira_tests:
+    name: Label Jira issue with test status
+    if: ${{ needs.check_jira_issue.result == 'success' &&
+            needs.get_issue_key.outputs.issue_key &&
+            needs.get_issue_key.outputs.is_exempt_bot_pr != 'true' &&
+            needs.get_issue_key.outputs.has_write_token == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [get_issue_key, check_jira_issue]
+    concurrency:
+      group: jira-test-label-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+
+    steps:
+
+    - name: Detect test changes
+      id: tests
+      uses: $/.github/actions/detect-test-changes
+      with:
+        test-file-pattern: ${{ inputs.test_file_pattern }}
+        non-testable-file-pattern: ${{ inputs.non_testable_file_pattern }}
+
+    - name: Update Jira test label
+      if: ${{ steps.tests.outputs.testable == 'true' }}
+      env:
+        ISSUE_KEY: ${{ needs.get_issue_key.outputs.issue_key }}
+        HAS_TESTS: ${{ steps.tests.outputs.has-tests }}
+        JIRA_API_TOKEN_WRITE: ${{ secrets.JIRA_API_TOKEN_WRITE }}
+        JIRA_USER_EMAIL_WRITE: ${{ secrets.JIRA_USER_EMAIL_WRITE }}
+      run: |
+        if [[ ! "$ISSUE_KEY" =~ ^[A-Z]+-[0-9]+$ ]]; then
+          echo "::error::Invalid Jira issue key: $ISSUE_KEY"
+          exit 1
+        fi
+
+        if [ "$HAS_TESTS" == "true" ]; then
+          want="has-tests"; other="no-tests"
+        else
+          want="no-tests"; other="has-tests"
+        fi
+
+        jira() {
+          curl -sS --fail-with-body -u "${JIRA_USER_EMAIL_WRITE}:${JIRA_API_TOKEN_WRITE}" \
+            -H "Accept: application/json" -H "Content-Type: application/json" "$@"
+        }
+        url="${JIRA_BASE_URL%/}/rest/api/3/issue/$ISSUE_KEY"
+
+        body=$(jira "$url?fields=labels") || { echo "::error::Reading Jira $ISSUE_KEY labels: $body"; exit 1; }
+        labels=$(jq -c '.fields.labels // []' <<< "$body")
+        echo "current labels: $labels"
+        if jq -e --arg want "$want" --arg other "$other" \
+             'index($want) != null and index($other) == null' <<< "$labels" > /dev/null; then
+          echo "::notice::Jira $ISSUE_KEY already labelled $want"
+          exit 0
+        fi
+
+        payload=$(jq -nc --arg add "$want" --arg remove "$other" \
+          '{update: {labels: [{add: $add}, {remove: $remove}]}}')
+        body=$(jira -X PUT -d "$payload" "$url") || { echo "::error::Updating Jira $ISSUE_KEY labels: $body"; exit 1; }
+
+        echo "::notice::Labelled Jira $ISSUE_KEY as $want"
 
   notify_force_push:
     name: Notify force push on PR
