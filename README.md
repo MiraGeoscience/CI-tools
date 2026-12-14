@@ -67,18 +67,24 @@ used directly.
 
 ## Jira test labels
 
-`reusable-jira-pr_actions.yml` labels the Jira issue `has-tests` or `no-tests`, depending on
-whether the PR adds a test (a new `def test…`, `function test…`, GoogleTest `TEST…` or C#
-`[Test]`-like method) or more assertions than it removes, in a test path; the last PR run sets it,
-and PRs changing only CI, config or docs leave it untouched. Pass the optional
-`JIRA_API_TOKEN_WRITE` secret to enable it, and `JIRA_USER_EMAIL_WRITE` if that token belongs to
-another account than `JIRA_USER_EMAIL`.
+`reusable-jira-pr_actions.yml` labels the Jira issue `has-tests` when the PR adds a test or an
+assertion in a test file, `no-tests` otherwise. PRs changing only CI, config or docs leave the label
+as is. To enable it, pass both optional write secrets (the job is skipped if either is missing):
 
 ```yaml
+jobs:
+  call-workflow-pr_jira_actions:
+    uses: MiraGeoscience/CI-tools/.github/workflows/reusable-jira-pr_actions.yml@<full_commit_sha>
     secrets:
+      JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+      JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
       JIRA_API_TOKEN_WRITE: ${{ secrets.JIRA_API_TOKEN_WRITE }}
       JIRA_USER_EMAIL_WRITE: ${{ secrets.JIRA_USER_EMAIL_WRITE }}
 ```
+
+The `test_file_pattern` and `non_testable_file_pattern` inputs override the default regexes of
+`detect_test_changes.py`, for projects with another layout.
 
 ## Updating Poetry tooling
 
