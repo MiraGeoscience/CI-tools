@@ -1,0 +1,51 @@
+name: glslang scan
+description: Installs glslang from the bundled tarball and runs it on a list of shader files.
+
+inputs:
+  files:
+    description: Newline-separated list of files or glob patterns (relative to the workspace) to scan with glslang.
+    required: false
+    default: ''
+  args:
+    description: Extra arguments passed to glslang before the file name.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install glslang
+      shell: bash
+      run: |
+        INSTALL_DIR="${RUNNER_TEMP}/glslang"
+        mkdir -p "$INSTALL_DIR"
+        tar -xzf "${{ github.action_path }}/tools/glslang-16.7.0-linux-x86_64-release.tar.gz" -C "$INSTALL_DIR"
+        echo "$INSTALL_DIR/bin" >> "$GITHUB_PATH"
+
+    - name: Show version
+      shell: bash
+      run: glslang --version
+
+    - name: Scan files
+      shell: bash
+      env:
+        FILES: ${{ inputs.files }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        shopt -s globstar nullglob
+        status=0
+        while IFS= read -r pattern; do
+          pattern="$(echo "$pattern" | xargs)"
+          [ -z "$pattern" ] && continue
+          matches=( $pattern )
+          if [ ${#matches[@]} -eq 0 ]; then
+            echo "::error::No files match '$pattern'"
+            status=1
+            continue
+          fi
+          for f in "${matches[@]}"; do
+            echo "Scanning $f"
+            glslang $EXTRA_ARGS "$f" || status=1
+          done
+        done <<< "$FILES"
+        exit $status
