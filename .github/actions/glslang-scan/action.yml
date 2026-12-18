@@ -10,6 +10,10 @@ inputs:
     description: Extra arguments passed to glslang before the file name.
     required: false
     default: ''
+  fail-on-error:
+    description: If 'true', the step fails when a scan fails or a pattern matches no files. If 'false', problems are reported as warnings and the step succeeds.
+    required: false
+    default: 'true'
 
 runs:
   using: composite
@@ -31,21 +35,28 @@ runs:
       env:
         FILES: ${{ inputs.files }}
         EXTRA_ARGS: ${{ inputs.args }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
       run: |
         shopt -s globstar nullglob
         status=0
+        level=error
+        if [ "${FAIL_ON_ERROR,,}" = "false" ]; then level=warning; fi
         while IFS= read -r pattern; do
           pattern="$(echo "$pattern" | xargs)"
           [ -z "$pattern" ] && continue
           matches=( $pattern )
           if [ ${#matches[@]} -eq 0 ]; then
-            echo "::error::No files match '$pattern'"
+            echo "::${level}::No files match '$pattern'"
             status=1
             continue
           fi
           for f in "${matches[@]}"; do
             echo "Scanning $f"
-            glslang $EXTRA_ARGS "$f" || status=1
+            if ! glslang $EXTRA_ARGS "$f"; then
+              echo "::${level} file=$f::glslang reported errors in $f"
+              status=1
+            fi
           done
         done <<< "$FILES"
+        if [ "$level" = "warning" ]; then exit 0; fi
         exit $status
